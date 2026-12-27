@@ -1,0 +1,448 @@
+#!/usr/bin/env bash
+# netscan – lists all devices on the local network (IP, name, vendor, MAC)
+# and collects extra info: mDNS services, model, open ports, web interface title.
+#
+# Needs no root and installs nothing. Changes nothing on the devices: it only
+# pings them, asks for their names and briefly checks whether a few ports are open.
+#
+# Languages: de, en, es, fr – chosen from the system locale, or with --lang / NETSCAN_LANG.
+# https://github.com/jvisionsdev/netscan – MIT License
+set -u
+
+# --- Translations --------------------------------------------------------------
+# English is the base; every other language falls back to it for missing keys.
+declare -A L_en=(
+  [searching]="Searching for devices in %s via %s …"
+  [prefix_note]="Note: the network is /%s; only %s is scanned."
+  [no_net]="No network connection found."
+  [unknown_opt]="Unknown option: %s (see --help)"
+  [bad_lang]="Unsupported language: %s (available: de, en, es, fr)"
+  [h_ip]="IP address" [h_name]="Name" [h_vendor]="Vendor" [h_mac]="MAC address"
+  [this_host]="this computer" [router]="router"
+  [private_mac]="(private MAC)"
+  [private_mac_info]="randomized MAC, usually a phone, tablet or laptop"
+  [vendor_unknown]="unknown"
+  [also]="also: %s" [model]="Model: %s" [services]="Services: %s"
+  [system]="System probably %s (TTL %s)" [sys_netdev]="network device"
+  [no_ping]="does not answer ping"
+  [open]="open: %s"
+  [webui]="Web interface: “%s”"
+  [found_1]="1 device found." [found_n]="%s devices found."
+  [standby]="Devices in standby (e.g. sleeping phones) may be missing; the complete list is in your router's web interface."
+  [fritz]="FRITZ!Box: http://fritz.box → Home Network → Network"
+  [svc_printer]="printer" [svc_scanner]="scanner"
+  [svc_smb]="file sharing (SMB)" [svc_afp]="file sharing (AFP)"
+  [svc_web]="web interface" [svc_apple]="Apple device" [svc_linux]="Linux computer"
+  [p445]="Windows sharing" [p554]="camera stream (RTSP)" [p631]="printing (IPP)"
+  [p3389]="remote desktop" [p9100]="printer" [p18088]="camera (video)"
+  [api3d]="3D printer interface (OctoPrint-compatible): %s"
+  [oui_old]="The vendor list is from %s and does not know newer devices. Update: sudo update-ieee-data"
+  [help]="netscan – lists all devices on the local network (IP, name, vendor, MAC)
+and collects extra info: mDNS services, model, open ports, web interface title.
+
+Needs no root and installs nothing. Changes nothing on the devices:
+it only pings them, asks for their names and briefly checks a few ports.
+
+Usage:  netscan [options]
+  -s, --fast       skip port and web checks
+  -l, --lang XX    language: de, en, es, fr (default: system locale)
+  -h, --help       show this help
+
+The language can also be set with the environment variable NETSCAN_LANG."
+)
+
+declare -A L_de=(
+  [searching]="Suche Geräte in %s über %s …"
+  [prefix_note]="Hinweis: Das Netz ist /%s, durchsucht wird nur %s."
+  [no_net]="Keine Netzwerkverbindung gefunden."
+  [unknown_opt]="Unbekannte Option: %s (siehe --help)"
+  [bad_lang]="Sprache nicht verfügbar: %s (verfügbar: de, en, es, fr)"
+  [h_ip]="IP-Adresse" [h_name]="Name" [h_vendor]="Hersteller" [h_mac]="MAC-Adresse"
+  [this_host]="dieser Rechner" [router]="Router"
+  [private_mac]="(private MAC)"
+  [private_mac_info]="zufällige MAC, meist Handy/Tablet/Laptop"
+  [vendor_unknown]="unbekannt"
+  [also]="auch: %s" [model]="Modell: %s" [services]="Dienste: %s"
+  [system]="System vermutl. %s (TTL %s)" [sys_netdev]="Netzwerkgerät"
+  [no_ping]="antwortet nicht auf Ping"
+  [open]="offen: %s"
+  [webui]="Weboberfläche: „%s“"
+  [found_1]="1 Gerät gefunden." [found_n]="%s Geräte gefunden."
+  [standby]="Geräte im Standby (z. B. schlafende Handys) können fehlen; die vollständige Liste kennt dein Router in seiner Weboberfläche."
+  [fritz]="FRITZ!Box: http://fritz.box → Heimnetz → Netzwerk"
+  [svc_printer]="Drucker" [svc_scanner]="Scanner"
+  [svc_smb]="Dateifreigabe (SMB)" [svc_afp]="Dateifreigabe (AFP)"
+  [svc_web]="Weboberfläche" [svc_apple]="Apple-Gerät" [svc_linux]="Linux-Rechner"
+  [p445]="Windows-Freigabe" [p554]="Kamera-Stream (RTSP)" [p631]="Drucken (IPP)"
+  [p3389]="Remotedesktop" [p9100]="Drucker" [p18088]="Kamera (Video)"
+  [api3d]="3D-Drucker-Schnittstelle (OctoPrint-kompatibel): %s"
+  [oui_old]="Die Herstellerliste ist von %s und kennt neuere Geräte nicht. Aktualisieren: sudo update-ieee-data"
+  [help]="netscan – zählt alle Geräte im lokalen Netz auf (IP, Name, Hersteller, MAC)
+und sammelt Zusatzinfos: mDNS-Dienste, Modell, offene Ports, Titel der Weboberfläche.
+
+Braucht kein root und installiert nichts. Verändert nichts an den Geräten:
+es wird nur angepingt, nach Namen gefragt und kurz geprüft, ob einige Ports offen sind.
+
+Aufruf:  netscan [Optionen]
+  -s, --fast       ohne Port- und Webprüfung (auch: --schnell)
+  -l, --lang XX    Sprache: de, en, es, fr (Standard: Systemsprache)
+  -h, --help       diese Hilfe anzeigen
+
+Die Sprache lässt sich auch über die Umgebungsvariable NETSCAN_LANG festlegen."
+)
+
+declare -A L_fr=(
+  [searching]="Recherche des appareils dans %s via %s …"
+  [prefix_note]="Remarque : le réseau est en /%s ; seul %s est analysé."
+  [no_net]="Aucune connexion réseau trouvée."
+  [unknown_opt]="Option inconnue : %s (voir --help)"
+  [bad_lang]="Langue non prise en charge : %s (disponibles : de, en, es, fr)"
+  [h_ip]="Adresse IP" [h_name]="Nom" [h_vendor]="Fabricant" [h_mac]="Adresse MAC"
+  [this_host]="cet ordinateur" [router]="routeur"
+  [private_mac]="(MAC privée)"
+  [private_mac_info]="MAC aléatoire, souvent un téléphone, une tablette ou un portable"
+  [vendor_unknown]="inconnu"
+  [also]="aussi : %s" [model]="Modèle : %s" [services]="Services : %s"
+  [system]="Système probable : %s (TTL %s)" [sys_netdev]="équipement réseau"
+  [no_ping]="ne répond pas au ping"
+  [open]="ouverts : %s"
+  [webui]="Interface web : « %s »"
+  [found_1]="1 appareil trouvé." [found_n]="%s appareils trouvés."
+  [standby]="Les appareils en veille (p. ex. téléphones endormis) peuvent manquer ; la liste complète se trouve dans l'interface web de votre routeur."
+  [fritz]="FRITZ!Box : http://fritz.box → Réseau domestique → Réseau"
+  [svc_printer]="imprimante" [svc_scanner]="scanner"
+  [svc_smb]="partage de fichiers (SMB)" [svc_afp]="partage de fichiers (AFP)"
+  [svc_web]="interface web" [svc_apple]="appareil Apple" [svc_linux]="ordinateur Linux"
+  [p445]="partage Windows" [p554]="flux caméra (RTSP)" [p631]="impression (IPP)"
+  [p3389]="bureau à distance" [p9100]="imprimante" [p18088]="caméra (vidéo)"
+  [api3d]="Interface d'imprimante 3D (compatible OctoPrint) : %s"
+  [oui_old]="La liste des fabricants date de %s et ne connaît pas les appareils récents. Mise à jour : sudo update-ieee-data"
+  [help]="netscan – liste tous les appareils du réseau local (IP, nom, fabricant, MAC)
+et recueille des informations supplémentaires : services mDNS, modèle, ports ouverts,
+titre de l'interface web.
+
+Ne nécessite pas les droits root et n'installe rien. Ne modifie rien sur les appareils :
+il se contente de les pinguer, de demander leur nom et de tester brièvement quelques ports.
+
+Utilisation :  netscan [options]
+  -s, --fast       sans test des ports ni de l'interface web
+  -l, --lang XX    langue : de, en, es, fr (par défaut : langue du système)
+  -h, --help       afficher cette aide
+
+La langue peut aussi être définie avec la variable d'environnement NETSCAN_LANG."
+)
+
+declare -A L_es=(
+  [searching]="Buscando dispositivos en %s a través de %s …"
+  [prefix_note]="Nota: la red es /%s; solo se analiza %s."
+  [no_net]="No se ha encontrado ninguna conexión de red."
+  [unknown_opt]="Opción desconocida: %s (ver --help)"
+  [bad_lang]="Idioma no disponible: %s (disponibles: de, en, es, fr)"
+  [h_ip]="Dirección IP" [h_name]="Nombre" [h_vendor]="Fabricante" [h_mac]="Dirección MAC"
+  [this_host]="este equipo" [router]="router"
+  [private_mac]="(MAC privada)"
+  [private_mac_info]="MAC aleatoria, normalmente un móvil, una tableta o un portátil"
+  [vendor_unknown]="desconocido"
+  [also]="también: %s" [model]="Modelo: %s" [services]="Servicios: %s"
+  [system]="Sistema probable: %s (TTL %s)" [sys_netdev]="dispositivo de red"
+  [no_ping]="no responde al ping"
+  [open]="abiertos: %s"
+  [webui]="Interfaz web: «%s»"
+  [found_1]="1 dispositivo encontrado." [found_n]="%s dispositivos encontrados."
+  [standby]="Puede que falten dispositivos en reposo (p. ej. móviles en suspensión); la lista completa está en la interfaz web de tu router."
+  [fritz]="FRITZ!Box: http://fritz.box → Red doméstica → Red"
+  [svc_printer]="impresora" [svc_scanner]="escáner"
+  [svc_smb]="archivos compartidos (SMB)" [svc_afp]="archivos compartidos (AFP)"
+  [svc_web]="interfaz web" [svc_apple]="dispositivo Apple" [svc_linux]="equipo Linux"
+  [p445]="recursos compartidos de Windows" [p554]="vídeo de cámara (RTSP)" [p631]="impresión (IPP)"
+  [p3389]="escritorio remoto" [p9100]="impresora" [p18088]="cámara (vídeo)"
+  [api3d]="Interfaz de impresora 3D (compatible con OctoPrint): %s"
+  [oui_old]="La lista de fabricantes es de %s y no conoce dispositivos recientes. Actualizar: sudo update-ieee-data"
+  [help]="netscan – muestra todos los dispositivos de la red local (IP, nombre, fabricante, MAC)
+y reúne información adicional: servicios mDNS, modelo, puertos abiertos, título de la interfaz web.
+
+No necesita root y no instala nada. No modifica nada en los dispositivos:
+solo les hace ping, pregunta sus nombres y comprueba brevemente algunos puertos.
+
+Uso:  netscan [opciones]
+  -s, --fast       sin comprobar puertos ni interfaz web
+  -l, --lang XX    idioma: de, en, es, fr (por defecto: idioma del sistema)
+  -h, --help       mostrar esta ayuda
+
+El idioma también se puede fijar con la variable de entorno NETSCAN_LANG."
+)
+
+declare -A T
+set_lang() {
+  local -n src="L_$1"
+  local k
+  for k in "${!L_en[@]}"; do T[$k]=${src[$k]:-${L_en[$k]}}; done
+}
+lang_ok() { [[ $1 =~ ^[a-z]{2}$ ]] && declare -p "L_$1" &>/dev/null; }
+# t KEY [ARGS…] – print the translated text, filled in like printf
+t() { local f=${T[$1]:-$1}; shift; printf -- "$f" "$@"; }
+
+# Language from the environment: NETSCAN_LANG, then the usual locale variables
+LANG_CODE=
+LANGUAGE_1=${LANGUAGE:-}; LANGUAGE_1=${LANGUAGE_1%%:*}
+# like gettext: LANGUAGE is ignored when the locale is C/POSIX
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-C}}}" in C|C.*|POSIX) LANGUAGE_1= ;; esac
+for v in "${NETSCAN_LANG:-}" "$LANGUAGE_1" "${LC_ALL:-}" "${LC_MESSAGES:-}" "${LANG:-}"; do
+  [ -n "$v" ] && { LANG_CODE=${v:0:2}; break; }
+done
+lang_ok "${LANG_CODE,,}" && LANG_CODE=${LANG_CODE,,} || LANG_CODE=en
+set_lang "$LANG_CODE"
+
+# --- Options -------------------------------------------------------------------
+CHECK_PORTS=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) HELP=1 ;;
+    -s|--fast|--schnell) CHECK_PORTS=0 ;;
+    -l|--lang) shift; NEW=${1:-}
+               lang_ok "${NEW,,}" || { t bad_lang "$NEW" >&2; echo >&2; exit 1; }
+               LANG_CODE=${NEW,,}; set_lang "$LANG_CODE" ;;
+    --lang=*) NEW=${1#--lang=}
+              lang_ok "${NEW,,}" || { t bad_lang "$NEW" >&2; echo >&2; exit 1; }
+              LANG_CODE=${NEW,,}; set_lang "$LANG_CODE" ;;
+    *) t unknown_opt "$1" >&2; echo >&2; exit 1 ;;
+  esac
+  shift
+done
+[ "${HELP:-0}" = 1 ] && { t help; echo; exit 0; }
+
+# Count characters, not bytes, when padding columns (accents, umlauts)
+[[ $(locale charmap 2>/dev/null) == UTF-8 ]] || export LC_CTYPE=C.UTF-8 2>/dev/null
+
+# pad TEXT WIDTH – cut or fill TEXT to exactly WIDTH characters
+pad() {
+  local s=$1 w=$2
+  (( ${#s} > w )) && s="${s:0:w-1}…"
+  printf '%s%*s' "$s" $(( w - ${#s} )) ''
+}
+
+# --- Network -------------------------------------------------------------------
+IFACE=$(ip -4 route show default | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+GW=$(ip -4 route show default | awk '{print $3; exit}')
+[ -n "$IFACE" ] || { t no_net >&2; echo >&2; exit 1; }
+CIDR=$(ip -4 -o addr show dev "$IFACE" | awk '{print $4; exit}')
+MYIP=${CIDR%/*}; PREFIX=${CIDR#*/}; BASE=${MYIP%.*}
+MYMAC=$(cat "/sys/class/net/$IFACE/address")
+OUI=/usr/share/ieee-data/oui.txt
+
+if [ -t 1 ]; then B=$'\e[1m'; D=$'\e[2m'; G=$'\e[32m'; C=$'\e[36m'; N=$'\e[0m'; else B= D= G= C= N=; fi
+
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/h"
+
+echo "${D}$(t searching "$BASE.0/24" "$IFACE")${N}" >&2
+[ "$PREFIX" -lt 24 ] && echo "${D}$(t prefix_note "$PREFIX" "$BASE.0/24")${N}" >&2
+
+# Record mDNS (Bonjour/Avahi) announcements in the background while pinging
+timeout 7 avahi-browse -aprtk 2>/dev/null > "$TMP/mdns" &
+MDNS_PID=$!
+
+# --- 1. Ping all 254 addresses (this also fills the ARP table) -----------------
+seq 1 254 | xargs -P 128 -I{} sh -c \
+  'ping -n -c1 -W1 '"$BASE"'.{} 2>/dev/null | sed -n "s/.*from \([0-9.]*\).*ttl=\([0-9]*\).*/\1 \2/p"' \
+  > "$TMP/ping"
+
+# --- 2. ARP neighbours: also finds devices that ignore ping --------------------
+ip -4 neigh show dev "$IFACE" | awk '$2=="lladdr" && $NF!="FAILED" && $NF!="INCOMPLETE" {print $1, $3}' > "$TMP/neigh"
+
+{ awk '{print $1}' "$TMP/ping"; awk '{print $1}' "$TMP/neigh"; echo "$MYIP"; } \
+  | grep -E "^${BASE//./\\.}\.[0-9]+$" | sort -u -t. -k4,4n > "$TMP/ips"
+
+# --- 3. Collect details per device (in parallel) -------------------------------
+export TMP GW MYIP MYMAC OUI CHECK_PORTS
+
+collect_info() {
+  local ip=$1 f="$TMP/h/$1" mac ttl name p
+  if [ "$ip" = "$MYIP" ]; then mac=$MYMAC; else mac=$(awk -v i="$ip" '$1==i{print $2; exit}' "$TMP/neigh"); fi
+  ttl=$(awk -v i="$ip" '$1==i{print $2; exit}' "$TMP/ping")
+  {
+    echo "mac=$mac"
+    echo "ttl=$ttl"
+    if [ -n "$mac" ]; then
+      local o=${mac:0:8}; o=${o//:/-}
+      echo "vendor=$(grep -i -m1 "^${o^^}" "$OUI" 2>/dev/null | sed 's/.*(hex)[[:space:]]*//; s/\r//')"
+    fi
+    name=$(dig +short +time=1 +tries=1 -x "$ip" @"$GW" 2>/dev/null | head -1)
+    echo "dns=${name%.}"
+    name=$(timeout 2 avahi-resolve -a "$ip" 2>/dev/null | awk '{print $2; exit}')
+    echo "mdnsname=$name"
+    name=$(timeout 2 nmblookup -A "$ip" 2>/dev/null | awk '/<00>/ && !/<GROUP>/ {print $1; exit}')
+    echo "netbios=$name"
+  } > "$f"
+
+  [ "$CHECK_PORTS" = 1 ] || return 0
+  for p in 22 53 80 322 443 445 548 554 631 990 1883 3030 3389 4408 4409 5000 7125 8008 8080 8123 8883 8899 9100 9999 18088 18910 32400 62078; do
+    ( timeout 0.6 bash -c "exec 3<>/dev/tcp/$ip/$p" 2>/dev/null && echo "$p" > "$f.p$p" ) &
+  done
+  wait
+  local open; open=$(cat "$f".p* 2>/dev/null | sort -n | tr '\n' ' ')
+  echo "ports=$open" >> "$f"
+
+  local url=
+  case " $open " in
+    *" 80 "*) url="http://$ip/" ;;
+    *" 443 "*) url="https://$ip/" ;;
+    *" 8080 "*) url="http://$ip:8080/" ;;
+  esac
+  if [ -n "$url" ]; then
+    local title
+    title=$(curl -s -k -L -m 3 --max-filesize 300000 "$url" 2>/dev/null | tr -d '\r\n' \
+        | grep -oiP '<title[^>]*>\K[^<]*' | head -1 | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | cut -c1-60)
+    echo "webtitle=$title" >> "$f"
+    # 3D printers: OctoPrint-compatible API (OctoPrint, PrusaLink and many others)
+    local api
+    api=$(curl -s -k -m 3 --retry 1 "${url}api/version" 2>/dev/null | grep -oP '"text"\s*:\s*"\K[^"]+' | head -1)
+    [ -n "$api" ] && echo "api3d=$api" >> "$f"
+  fi
+  case " $open " in
+    *" 18910 "*)
+      # Anycubic printers: device info without login.
+      # Only the model name is used; serial number and tokens are deliberately ignored.
+      local am
+      am=$(curl -s -m 3 "http://$ip:18910/info" 2>/dev/null | grep -oP '"modelName"\s*:\s*"\K[^"]+' | head -1)
+      [ -n "$am" ] && echo "httpmodel=$am" >> "$f" ;;
+  esac
+  case " $open " in
+    *" 7125 "*)
+      local mr
+      mr=$(curl -s -m 2 "http://$ip:7125/printer/info" 2>/dev/null | grep -oP '"software_version"\s*:\s*"\K[^"]+' | head -1)
+      echo "api3d=Klipper${mr:+ $mr} (Moonraker)" >> "$f" ;;
+  esac
+}
+export -f collect_info
+xargs -P 32 -I{} bash -c 'collect_info "$1"' _ {} < "$TMP/ips"
+
+# --- 4. Evaluate mDNS services --------------------------------------------------
+wait "$MDNS_PID" 2>/dev/null
+# Format: =;iface;IPv4;name;type;domain;host;address;port;TXT
+# Service labels starting with "svc_" are translated later; the rest are product names.
+perl -pe 's/\\(\d{3})/chr($1)/ge' "$TMP/mdns" | awk -F';' '
+  $1=="=" && $3=="IPv4" {
+    ip=$8; t=$5; n=$4; txt=$10; d=""
+    if (t ~ /^_(ipp|ipps|printer|pdl-datastream)\./) d="svc_printer"
+    else if (t ~ /^_(uscan|uscans|scanner)\./) d="svc_scanner"
+    else if (t ~ /^_(airplay|raop)\./) d="AirPlay"
+    else if (t ~ /^_googlecast\./) d="Google Cast"
+    else if (t ~ /^_spotify-connect\./) d="Spotify Connect"
+    else if (t ~ /^_(ssh|sftp-ssh)\./) d="SSH"
+    else if (t ~ /^_smb\./) d="svc_smb"
+    else if (t ~ /^_afpovertcp\./) d="svc_afp"
+    else if (t ~ /^_https?\./) d="svc_web"
+    else if (t ~ /^_hap\./) d="HomeKit"
+    else if (t ~ /^_(companion-link|rdlink|sleep-proxy|apple-mobdev2)\./) d="svc_apple"
+    else if (t ~ /^_sonos\./) d="Sonos"
+    else if (t ~ /^_workstation\./) d="svc_linux"
+    else if (t ~ /^_matter/) d="Matter"
+    else if (t ~ /^_shelly\./) d="Shelly"
+    else if (t ~ /^_androidtvremote/) d="Android TV"
+    else if (t ~ /^_amzn/) d="Amazon"
+    else if (t ~ /^_FC9F5ED42C8A\./) d="Quick Share (Android)"
+    else if (t ~ /^_(canon|epson|brother|hp|ricoh|kyocera|xerox|lexmark|samsung)[-_]/) d=""
+    else if (t ~ /^_[0-9A-F]{8,}\./) d=""
+    else if (t ~ /^_(device-info|services)\./) d=""
+    else { d=t; sub(/\._(tcp|udp)$/, "", d); sub(/^_/, "", d) }
+    if (d != "" && index("," svcs[ip] ",", "," d ",") == 0) svcs[ip] = svcs[ip] (svcs[ip] ? "," : "") d
+    # Model and display name from the TXT records
+    if (match(txt, /"(md|model|ty|product)=[^"]+"/)) {
+      m = substr(txt, RSTART+1, RLENGTH-2); sub(/^[a-z]+=/, "", m); gsub(/[()]/, "", m)
+      if (model[ip] == "") model[ip] = m
+    }
+    if (match(txt, /"fn=[^"]+"/)) { fn = substr(txt, RSTART+4, RLENGTH-5); if (disp[ip]=="") disp[ip]=fn }
+    if (t ~ /^_(ipp|airplay|raop|spotify-connect)\./ && disp[ip]=="") { sub(/^[0-9A-F]+@/, "", n); disp[ip]=n }
+  }
+  END { for (i in svcs) print i "|" svcs[i] "|" model[i] "|" disp[i]
+        for (i in model) if (!(i in svcs)) print i "||" model[i] "|" disp[i] }
+' > "$TMP/mdns_ip"
+
+# --- 5. Output -------------------------------------------------------------------
+portname() {
+  local n
+  case $1 in
+    22) n="SSH";; 53) n="DNS";; 80|8080) n="Web";; 443) n="Web (https)";; 548) n="AFP";;
+    1883) n="MQTT";; 5000) n="NAS/UPnP";; 8008) n="Google Cast";; 8123) n="Home Assistant";;
+    32400) n="Plex";; 62078) n="iPhone/iPad";; 990) n="FTPS";; 7125) n="Klipper (Moonraker)";;
+    8883) n="MQTT (TLS)";; 18088) n=$(t p18088);;
+    # common 3D printer services
+    322) n="RTSP (Bambu Lab)";; 3030) n="Elegoo SDCP";; 4408) n="Fluidd";; 4409) n="Mainsail";;
+    8899) n="Flashforge";; 9999) n="Creality";; 18910) n="Anycubic LAN";;
+    445|554|631|3389|9100) n=$(t "p$1");;
+  esac
+  echo "$1${n:+ $n}"
+}
+
+count=$(wc -l < "$TMP/ips")
+echo
+echo "${B}$(pad "$(t h_ip)" 15)  $(pad "$(t h_name)" 28)  $(pad "$(t h_vendor)" 24)  $(t h_mac)${N}"
+printf '%.0s─' $(seq 1 92); echo
+
+while read -r ip; do
+  mac= ttl= vendor= dns= mdnsname= netbios= ports= webtitle= api3d= httpmodel=
+  while IFS='=' read -r k v; do printf -v "$k" '%s' "$v"; done < "$TMP/h/$ip"
+  svcs= model= disp=
+  IFS='|' read -r _ svcs model disp < <(grep -m1 "^$ip|" "$TMP/mdns_ip")
+  [ -z "$model" ] && model=$httpmodel
+
+  # Strip domain suffixes (.fritz.box, .local); ignore NetBIOS names that are just the IP with dashes
+  for v in dns mdnsname; do x=${!v%.local}; [ "$x" = fritz.box ] || x=${x%.fritz.box}; printf -v "$v" %s "$x"; done
+  [ "$netbios" = "${ip//./-}" ] && netbios=
+  # Names the router made up itself (e.g. "A1B2C3000000", "PC-192-168-1-5") rank last
+  weak=
+  if [[ $dns =~ ^[0-9A-Fa-f]{12}$ || $dns =~ ^PC-[0-9-]+$ ]]; then weak=$dns; dns=; fi
+  name=${dns:-${disp:-${mdnsname:-${netbios:-${model:-${weak:-?}}}}}}
+  infos=()
+  [ "$ip" = "$MYIP" ] && infos+=("${G}$(t this_host)${N}")
+  [ "$ip" = "$GW" ] && infos+=("${G}$(t router)${N}")
+
+  # Randomized (private) MAC: the "locally administered" bit of the first byte is set
+  if [ -n "$mac" ] && (( 0x${mac:0:2} & 2 )); then
+    vendor=$(t private_mac)
+    infos+=("$(t private_mac_info)")
+  fi
+  [ -z "$vendor" ] && [ -n "$mac" ] && vendor=$(t vendor_unknown)
+
+  seen=$name
+  [ -n "$model" ] && seen+=" $model"
+  for alt in "$disp" "$mdnsname" "$netbios" "$weak"; do
+    [ -n "$alt" ] && [ "${alt,,}" != "${name,,}" ] && [[ " ${seen,,} " != *" ${alt,,} "* ]] && infos+=("$(t also "$alt")")
+    seen+=" $alt"
+  done
+  [ -n "$model" ] && [ "${model,,}" != "${name,,}" ] && infos+=("$(t model "$model")")
+  if [ -n "$svcs" ]; then
+    sl=(); IFS=',' read -ra raw <<< "$svcs"
+    for s in "${raw[@]}"; do [[ $s == svc_* ]] && sl+=("$(t "$s")") || sl+=("$s"); done
+    infos+=("$(t services "$(printf '%s, ' "${sl[@]}" | sed 's/, $//')")")
+  fi
+
+  if [ -n "$ttl" ]; then
+    if   [ "$ttl" -le 64 ];  then sys="Linux/Android/Apple"
+    elif [ "$ttl" -le 128 ]; then sys="Windows"
+    else sys=$(t sys_netdev); fi
+    infos+=("$(t system "$sys" "$ttl")")
+  else
+    infos+=("$(t no_ping)")
+  fi
+  if [ -n "$ports" ]; then
+    pl=(); for p in $ports; do pl+=("$(portname "$p")"); done
+    infos+=("$(t open "$(printf '%s, ' "${pl[@]}" | sed 's/, $//')")")
+  fi
+  [ -n "$webtitle" ] && infos+=("$(t webui "$webtitle")")
+  [ -n "$api3d" ] && infos+=("$(t api3d "$api3d")")
+  [ "$vendor" = "$(t vendor_unknown)" ] && UNKNOWN_VENDOR=1
+
+  echo "${C}$(pad "$ip" 15)${N}  ${B}$(pad "$name" 28)${N}  $(pad "$vendor" 24)  ${mac:-–}"
+  for i in "${infos[@]}"; do printf "                 ${D}↳${N} %s\n" "$i"; done
+done < "$TMP/ips"
+
+echo
+if [ "$count" -eq 1 ]; then found=$(t found_1); else found=$(t found_n "$count"); fi
+echo "${D}$found $(t standby)"
+[ "$(dig +short +time=1 +tries=1 -x "$GW" @"$GW" 2>/dev/null)" = "fritz.box." ] && echo "$(t fritz)"
+if [ "${UNKNOWN_VENDOR:-0}" = 1 ] && [ -f "$OUI" ] && [ $(( $(date +%s) - $(stat -c %Y "$OUI") )) -gt 31536000 ]; then
+  t oui_old "$(date -r "$OUI" +%Y)"; echo
+fi
+printf '%s' "$N"
